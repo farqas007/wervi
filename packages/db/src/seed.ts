@@ -1,3 +1,4 @@
+import './load-env.js';
 import { createDatabase, loadDatabaseOptions } from './client.js';
 import { requireSeedDatabaseUrl } from './safety.js';
 import { runSeed } from './seed/index.js';

@@ -8,6 +8,8 @@ packages:
 allowBuilds:
   esbuild: true
   sharp: true
+  workerd: true
+  wrangler: true
 
 # pnpm 12 refuses packages published within its minimum release age to limit
 # supply-chain risk from brand-new compromised versions. pino-pretty was exempt

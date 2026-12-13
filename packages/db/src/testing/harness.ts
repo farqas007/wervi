@@ -1,3 +1,4 @@
+import '../load-env.js';
 import { sql } from 'drizzle-orm';
 import { getTableName } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';

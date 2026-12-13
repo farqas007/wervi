@@ -1,3 +1,4 @@
+import './load-env.js';
 import { buildApp } from './app.js';
 import { getEnv } from './config/env.js';
 

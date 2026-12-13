@@ -28,6 +28,38 @@ export function toAuthProxyRequest(
   };
 }
 
+/**
+ * Builds the same shape from a WHATWG `Request` — the type a Cloudflare Worker
+ * handler receives — so the Worker path can share `dispatchAuth` (and every
+ * guard built on it) with the Fastify routes.
+ *
+ * The origin comes from the request URL, which platform runtimes keep equal to
+ * the public origin the client reached, so there is no Node-only
+ * `request.protocol`/`request.host` to read (and no `trustProxy` decision to
+ * make). Multi-valued request headers are already folded by the WHATWG
+ * `Headers` API (comma-joined), which matches how Better Auth reads them
+ * (`cookie`, `origin`, `accept`, ...). The platform does not parse the body,
+ * so a caller that needs one passes it explicitly; `getSession` passes none.
+ */
+export function toAuthProxyRequestFromWeb(
+  request: Request,
+  body?: unknown,
+): AuthProxyRequest {
+  const url = new URL(request.url);
+  const headers: IncomingHttpHeaders = {};
+  request.headers.forEach((value, name) => {
+    headers[name] = value;
+  });
+  return {
+    method: request.method,
+    // `URL.protocol` keeps its trailing colon (`https:`); the proxy shape does not.
+    protocol: url.protocol.slice(0, -1),
+    host: url.host,
+    headers,
+    body,
+  };
+}
+
 export interface AuthHandlerResult {
   /** HTTP status Better Auth produced for the forwarded request. */
   status: number;

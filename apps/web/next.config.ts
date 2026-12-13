@@ -26,3 +26,10 @@ const nextConfig: NextConfig = {
 };
 
 export default nextConfig;
+
+// Integrates the local `next dev` server with the OpenNext Cloudflare adapter so
+// Cloudflare bindings and the Workers runtime are available in development.
+// No-op outside dev; see https://opennext.js.org/cloudflare/get-started (step 12).
+void import('@opennextjs/cloudflare').then((m) =>
+  m.initOpenNextCloudflareForDev(),
+);

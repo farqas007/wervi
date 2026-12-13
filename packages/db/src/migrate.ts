@@ -1,3 +1,4 @@
+import './load-env.js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { createDatabase, loadDatabaseOptions } from './client.js';
 import { migrationsFolder } from './paths.js';

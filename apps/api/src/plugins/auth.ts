@@ -1,10 +1,9 @@
 import type { AuthSessionResponse, Role } from '@wervi/shared';
 import type { FastifyPluginCallback, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
-import { assertRole } from '../auth/authorization.js';
 import { toAuthProxyRequest } from '../auth/dispatch.js';
+import { requireRoleSession, requireSession } from '../auth/guards.js';
 import { createAuthInstance, type AuthInstance } from '../auth/instance.js';
-import { getRequiredSession } from '../auth/session.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -79,7 +78,7 @@ export const authPlugin: FastifyPluginCallback<AuthPluginOptions> =
     );
 
     fastify.decorate('requireAuth', async (request: FastifyRequest) => {
-      const session = await getRequiredSession(
+      const session = await requireSession(
         fastify.auth,
         toAuthProxyRequest(request),
       );
@@ -90,11 +89,11 @@ export const authPlugin: FastifyPluginCallback<AuthPluginOptions> =
     fastify.decorate(
       'requireRoles',
       (roles: readonly Role[]) => async (request: FastifyRequest) => {
-        const session = await getRequiredSession(
+        const session = await requireRoleSession(
           fastify.auth,
           toAuthProxyRequest(request),
+          roles,
         );
-        assertRole(session.user, roles);
         request.authData = session;
         return session;
       },

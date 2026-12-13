@@ -1,7 +1,4 @@
-import { config as loadEnv } from 'dotenv';
 import { z } from 'zod';
-
-loadEnv({ path: new URL('../../../.env', import.meta.url), quiet: true });
 
 const toBoolean = (value: string): boolean => value === 'true' || value === '1';
 
@@ -22,7 +19,20 @@ const booleanVar = (fallback: boolean) =>
     .default(fallback ? 'true' : 'false')
     .transform(toBoolean);
 
-const envSchema = z
+/**
+ * The connection-URL field, defined once so the two contracts below differ
+ * only in whether the field must be present.
+ */
+const databaseUrlField = z.string().min(1, 'DATABASE_URL is required');
+
+/**
+ * The shared environment contract with `DATABASE_URL` optional. This is
+ * exactly what a Cloudflare Worker validates: its connection string arrives
+ * through the `HYPERDRIVE` binding, so its environment has no `DATABASE_URL`
+ * (one that *is* set — e.g. `.dev.vars` during local `wrangler dev` — is
+ * still validated and parsed like any other value).
+ */
+const workerEnvSchema = z
   .object({
     NODE_ENV: z
       .enum(['development', 'test', 'production'])
@@ -39,14 +49,14 @@ const envSchema = z
     // Hosting platforms (Render, Heroku, Fly.io) inject `PORT`. When present it
     // wins over API_PORT, so no production port is hardcoded. Locally (or when
     // the platform does not set PORT) the existing API_PORT behavior is kept,
-    // defaulting to 4000 for development.
-    API_PORT: z.preprocess(
-      (value) => process.env['PORT'] ?? value,
-      z.coerce.number().int().min(1).max(65_535).default(4000),
-    ),
+    // defaulting to 4000 for development. The precedence is applied in
+    // `parseEnv` so this schema stays a pure function of its input.
+    API_PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
     API_BASE_URL: z.url().default('http://localhost:4000'),
     CORS_ORIGINS: listVar('http://localhost:3000'),
-    API_EXPOSE_DOCS: booleanVar(process.env['NODE_ENV'] !== 'production'),
+    // Default off in production; the production-dependent default is resolved
+    // in `parseEnv`, keeping the schema independent of `process.env`.
+    API_EXPOSE_DOCS: booleanVar(true),
     API_BODY_LIMIT_BYTES: z.coerce.number().int().positive().default(1_048_576),
     API_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
     API_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
@@ -56,7 +66,9 @@ const envSchema = z
       .positive()
       .default(60_000),
 
-    DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+    // Optional in the shared contract so a Hyperdrive-bound Worker can omit
+    // it. Node re-requires it via `envSchema`, derived below with `safeExtend`.
+    DATABASE_URL: databaseUrlField.optional(),
     DATABASE_SSL: z.enum(['require', 'disable']).default('require'),
     DATABASE_POOL_MAX: z.coerce.number().int().positive().max(100).default(10),
     DATABASE_STATEMENT_TIMEOUT_MS: z.coerce
@@ -107,7 +119,81 @@ const envSchema = z
     }
   });
 
+/**
+ * The Node/Fastify contract: identical to `workerEnvSchema` except that
+ * `DATABASE_URL` is mandatory again, because the Node entry point builds its
+ * Postgres pool from the environment. `safeExtend` — unlike `extend` or
+ * `partial`, which refuse to touch a schema carrying refinements — overwrites
+ * a single key while preserving the production checks above, so those checks
+ * are defined in exactly one place and apply to both contracts.
+ */
+const envSchema = workerEnvSchema.safeExtend({
+  DATABASE_URL: databaseUrlField,
+});
+
 export type Env = z.infer<typeof envSchema>;
+/** `DATABASE_URL`-optional variant, validated for Workers on Hyperdrive. */
+export type WorkerEnv = z.infer<typeof workerEnvSchema>;
+
+export interface ParseEnvOptions {
+  /**
+   * Whether the source must provide `DATABASE_URL`.
+   *
+   * Defaults to `true`, which is what Node/Fastify needs to build its Postgres
+   * pool. A Cloudflare Worker bound to Hyperdrive passes `false`: the
+   * connection string arrives through the `HYPERDRIVE` binding, so its
+   * environment legitimately has no `DATABASE_URL`.
+   */
+  requireDatabaseUrl?: boolean;
+}
+
+/**
+ * Validates a raw environment source.
+ *
+ * Pure and side-effect free, so it can validate `process.env` in Node or a
+ * Worker's bindings object without touching the filesystem. The two defaults
+ * the schema cannot express from its own input live here: a platform-injected
+ * `PORT` wins over `API_PORT`, and `API_EXPOSE_DOCS` defaults off only in
+ * production. `DATABASE_URL` is required unless the caller opts out for a
+ * Hyperdrive-bound Worker (see `ParseEnvOptions`).
+ */
+export function parseEnv(
+  source: Record<string, string | undefined>,
+  options: ParseEnvOptions & { requireDatabaseUrl: false },
+): WorkerEnv;
+export function parseEnv(
+  source: Record<string, string | undefined>,
+  options?: ParseEnvOptions,
+): Env;
+export function parseEnv(
+  source: Record<string, string | undefined>,
+  options: ParseEnvOptions = {},
+): Env | WorkerEnv {
+  const input: Record<string, string | undefined> = { ...source };
+
+  if (input['PORT'] !== undefined) {
+    input['API_PORT'] = input['PORT'];
+  }
+  if (input['API_EXPOSE_DOCS'] === undefined) {
+    input['API_EXPOSE_DOCS'] =
+      input['NODE_ENV'] === 'production' ? 'false' : 'true';
+  }
+
+  const schema =
+    options.requireDatabaseUrl === false ? workerEnvSchema : envSchema;
+  const result = schema.safeParse(input);
+
+  if (!result.success) {
+    const details = result.error.issues
+      .map(
+        (issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`,
+      )
+      .join('\n');
+    throw new Error(`Invalid environment configuration:\n${details}`);
+  }
+
+  return result.data;
+}
 
 let cached: Env | undefined;
 
@@ -119,22 +205,7 @@ let cached: Env | undefined;
  * the middle of a user request.
  */
 export function getEnv(): Env {
-  if (cached === undefined) {
-    const result = envSchema.safeParse(process.env);
-
-    if (!result.success) {
-      const details = result.error.issues
-        .map(
-          (issue) =>
-            `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`,
-        )
-        .join('\n');
-      throw new Error(`Invalid environment configuration:\n${details}`);
-    }
-
-    cached = result.data;
-  }
-
+  cached ??= parseEnv(process.env);
   return cached;
 }
 

@@ -1,9 +1,6 @@
-import { config as loadEnv } from 'dotenv';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import * as schema from './schema/index.js';
-
-loadEnv({ path: new URL('../../../.env', import.meta.url), quiet: true });
 
 export interface DatabaseOptions {
   url: string;
@@ -11,6 +8,13 @@ export interface DatabaseOptions {
   maxConnections?: number;
   statementTimeoutMs?: number;
   applicationName?: string;
+  /**
+   * postgres.js parses result types by inspecting the database's type catalog
+   * on first use. Cloudflare Hyperdrive cannot cache those introspection
+   * queries, so connections through it disable parsing and read columns as
+   * their raw wire representation.
+   */
+  fetchTypes?: boolean;
 }
 
 export interface Database {
@@ -35,6 +39,7 @@ export function createDatabase(
     ssl: options.ssl === false ? false : 'require',
     idle_timeout: 20,
     connect_timeout: 15,
+    fetch_types: options.fetchTypes ?? true,
     connection: {
       application_name:
         overrides.applicationName ?? options.applicationName ?? 'wervi',
@@ -49,6 +54,33 @@ export function createDatabase(
       await sql.end({ timeout: 5 });
     },
   };
+}
+
+/**
+ * Builds a pool for a Cloudflare Hyperdrive binding.
+ *
+ * Hyperdrive terminates TLS on the Worker's behalf and pools the origin
+ * connections itself, so the driver connects without TLS, keeps a small
+ * per-isolate pool, and skips result type-parsing (which Hyperdrive cannot
+ * cache). Everything else matches `createDatabase`.
+ *
+ * The connection string is passed in by the caller (`env.HYPERDRIVE.
+ * connectionString`) rather than read from `process.env`, because a Worker has
+ * no environment variables and no filesystem.
+ */
+export function createHyperdriveDatabase(
+  connectionString: string,
+  overrides: { applicationName?: string } = {},
+): Database {
+  return createDatabase(
+    {
+      url: connectionString,
+      ssl: false,
+      maxConnections: 5,
+      fetchTypes: false,
+    },
+    overrides,
+  );
 }
 
 let instance: Database | undefined;
